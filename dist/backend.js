@@ -39,6 +39,7 @@ function buildState(messages, n) {
 // src/settings.ts
 var DEFAULT_SETTINGS = {
   language: "en",
+  ui_language: "auto",
   enabled: true,
   connection_id: null,
   history_messages: 6,
@@ -58,6 +59,7 @@ function normalizeSettings(raw) {
   const d = DEFAULT_SETTINGS;
   return {
     language: r.language === "ko" ? "ko" : d.language,
+    ui_language: r.ui_language === "en" || r.ui_language === "ko" ? r.ui_language : "auto",
     enabled: typeof r.enabled === "boolean" ? r.enabled : d.enabled,
     connection_id: typeof r.connection_id === "string" && r.connection_id.trim() ? r.connection_id.trim() : null,
     history_messages: int(r.history_messages, d.history_messages, 1, 50),
@@ -86,27 +88,33 @@ var LOG_MESSAGES = {
   }
 };
 
-// src/gate.ts
+// src/entry.ts
 var NAMESPACES = ["decision_gate", "decision_gate_lv"];
+function clampThreshold(value) {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.5;
+}
+function normalizeMetadata(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    return null;
+  const r = raw;
+  if (r.mode !== "trigger" && r.mode !== "require" || typeof r.statement !== "string" || !r.statement.trim())
+    return null;
+  return { mode: r.mode, statement: r.statement.trim(), threshold: clampThreshold(r.threshold) };
+}
+function readMetadata(extensions = {}) {
+  for (const ns of NAMESPACES) {
+    if (extensions[ns] && typeof extensions[ns] === "object")
+      return normalizeMetadata(extensions[ns]);
+  }
+  return null;
+}
+var PAGE_SIZE = 50;
+// src/gate.ts
 function parseEntryConfig(e) {
   if (e.disabled)
     return null;
-  const ext = e.extensions ?? {};
-  let raw;
-  for (const ns of NAMESPACES)
-    if (ext[ns] && typeof ext[ns] === "object") {
-      raw = ext[ns];
-      break;
-    }
-  if (!raw)
-    return null;
-  const r = raw;
-  if (r.mode !== "trigger" && r.mode !== "require")
-    return null;
-  if (typeof r.statement !== "string" || !r.statement.trim())
-    return null;
-  const th = typeof r.threshold === "number" && Number.isFinite(r.threshold) ? Math.min(1, Math.max(0, r.threshold)) : 0.5;
-  return { id: e.id, name: String(e.comment ?? e.id), mode: r.mode, statement: r.statement.trim(), threshold: th };
+  const config = readMetadata(e.extensions);
+  return config ? { id: e.id, name: String(e.comment ?? e.id), ...config } : null;
 }
 function hashText(s) {
   return Bun.hash(s).toString(36);
@@ -178,7 +186,7 @@ function createGate(deps) {
         deps.log?.(messages.emptyScene(configs.length));
       return result;
     }
-    const key = cacheKey(ctx.chatId, state, configs, settings);
+    const key = JSON.stringify([ctx.userId ?? "", cacheKey(ctx.chatId, state, configs, settings)]);
     const hit = cache.get(key);
     if (hit) {
       cache.delete(key);
@@ -238,6 +246,7 @@ function createGate(deps) {
     }
     const elapsed = now() - started;
     const { result, scores } = decide(configs, answers, settings.fail_open_require);
+    deps.onScores?.(ctx, scores, now());
     if (settings.log_decisions) {
       const parts = configs.map((c) => `"${c.name}"=${scores[c.id] === null ? "n/a" : scores[c.id].toFixed(2)}`);
       deps.log?.(messages.decision(failure, parts.join(" "), elapsed, usageNote));
@@ -252,18 +261,145 @@ function createGate(deps) {
   return { handler, cacheSize: () => cache.size, evaluateCalls: () => evaluateCalls };
 }
 
-// src/backend.ts
-var SETTINGS_PATH = "settings.json";
-async function getSettings() {
-  try {
-    return normalizeSettings(await spindle.storage.getJson(SETTINGS_PATH, { fallback: {} }));
-  } catch {
-    return normalizeSettings({});
+// src/scores.ts
+class LastScores {
+  limit;
+  rows = new Map;
+  constructor(limit = 500) {
+    this.limit = limit;
+  }
+  record(userId, chatId, scores, at = Date.now()) {
+    for (const [entryId, score] of Object.entries(scores)) {
+      const key = JSON.stringify([userId, chatId, entryId]);
+      this.rows.delete(key);
+      this.rows.set(key, { userId, chatId, entryId, score, at });
+      if (this.rows.size > this.limit)
+        this.rows.delete(this.rows.keys().next().value);
+    }
+  }
+  get(userId, chatId, entryIds) {
+    return entryIds.slice(0, 50).flatMap((entryId) => {
+      const row = this.rows.get(JSON.stringify([userId, chatId, entryId]));
+      return row ? [{ entryId, score: row.score, at: row.at }] : [];
+    });
+  }
+  get size() {
+    return this.rows.size;
   }
 }
+
+// src/service.ts
+var SETTINGS_PATH = "settings.json";
+var id = (v) => {
+  if (typeof v !== "string" || !v || v.length > 256)
+    throw new Error("invalid-id");
+  return v;
+};
+var offset = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0;
+function summarizeEntry(entry) {
+  const extensions = entry.extensions ?? {};
+  return {
+    id: entry.id,
+    comment: entry.comment ?? "",
+    key: entry.key ?? [],
+    keysecondary: entry.keysecondary ?? [],
+    disabled: !!entry.disabled,
+    metadata: readMetadata(extensions),
+    configured: NAMESPACES.some((ns) => extensions[ns] != null)
+  };
+}
+function createService(host, scores = new LastScores) {
+  async function getSettings() {
+    try {
+      return normalizeSettings(await host.storage.getJson(SETTINGS_PATH, { fallback: {} }));
+    } catch {
+      return normalizeSettings({});
+    }
+  }
+  let writes = Promise.resolve();
+  function write(fn) {
+    const next = writes.then(fn);
+    writes = next.catch(() => {});
+    return next;
+  }
+  async function handle(raw, userId) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw) || !userId)
+      throw new Error("invalid-request");
+    const r = raw;
+    switch (r.action) {
+      case "settings.get":
+        return getSettings();
+      case "settings.save":
+        return write(async () => {
+          const settings = normalizeSettings(r.settings);
+          await host.storage.setJson(SETTINGS_PATH, settings);
+          return settings;
+        });
+      case "books": {
+        const page = await host.world_books.list({ limit: PAGE_SIZE, offset: offset(r.offset), userId });
+        return { data: page.data.slice(0, PAGE_SIZE).map((b) => ({ id: b.id, name: b.name })), total: page.total };
+      }
+      case "entries": {
+        const page = await host.world_books.entries.list(id(r.bookId), { limit: PAGE_SIZE, offset: offset(r.offset), userId });
+        return { data: page.data.slice(0, PAGE_SIZE).map(summarizeEntry), total: page.total };
+      }
+      case "entry.save":
+        return write(async () => {
+          const entries = host.world_books.entries;
+          if (typeof entries.setExtension !== "function")
+            throw new Error("unsupported");
+          const entryId = id(r.entryId);
+          const current = await entries.get(entryId, userId);
+          if (!current || current.world_book_id !== id(r.bookId))
+            throw new Error("missing-entry");
+          const metadata = r.metadata === null ? null : normalizeMetadata(r.metadata);
+          if (r.metadata !== null && !metadata)
+            throw new Error("invalid-metadata");
+          if (metadata === null && current.extensions?.decision_gate_lv != null) {
+            await entries.setExtension(entryId, "decision_gate_lv", null, userId);
+          }
+          await entries.setExtension(entryId, "decision_gate", metadata, userId);
+          const updated = await entries.get(entryId, userId);
+          if (!updated)
+            throw new Error("missing-entry");
+          return summarizeEntry(updated);
+        });
+      case "scores": {
+        const ids = Array.isArray(r.entryIds) ? r.entryIds.slice(0, PAGE_SIZE).map(id) : [];
+        return r.chatId ? scores.get(userId, id(r.chatId), ids) : [];
+      }
+      default:
+        throw new Error("unknown-action");
+    }
+  }
+  return { getSettings, handle };
+}
+
+// src/backend.ts
+var scores = new LastScores;
+var service = createService(spindle, scores);
+var getSettings = service.getSettings;
+spindle.onFrontendMessage?.((raw, userId, frontendSessionId) => {
+  if (!raw || typeof raw !== "object")
+    return;
+  const message = raw;
+  if (message.channel !== "decision-gate" || typeof message.requestId !== "string" || message.requestId.length > 128)
+    return;
+  const reply = (data, ok) => spindle.sendToFrontend({
+    channel: "decision-gate",
+    requestId: message.requestId,
+    ok,
+    data
+  }, userId, { frontendSessionId });
+  service.handle(raw, userId).then((data) => reply(data, true), () => reply(null, false));
+});
 var gate = createGate({
   evaluate: (input, options) => spindle.decisions.evaluate(input, options),
   getSettings,
+  onScores: (ctx, values, at) => {
+    if (ctx.userId)
+      scores.record(ctx.userId, ctx.chatId, values, at);
+  },
   log: (m) => spindle.log.info(m)
 });
 spindle.registerWorldInfoInterceptor(async (ctx) => {

@@ -1,9 +1,14 @@
 {
-  "version": "0.2.0",
+  "version": "0.3.0-v1",
   "name": "Decision Gate · 판단 게이트",
   "identifier": "decision_gate_lv",
   "author": "mallang0723",
   "description": "A Decision model checks lorebook entry conditions against the current scene before generation. · 생성 직전에 Decision 모델이 로어북 항목의 판단 문장을 현재 장면과 비교해 항목을 켜거나 끕니다.",
-  "permissions": ["generation", "decisions"],
-  "entry_backend": "dist/backend.js"
+  "permissions": [
+    "generation",
+    "decisions",
+    "world_books"
+  ],
+  "entry_backend": "dist/backend.js",
+  "entry_frontend": "dist/frontend.js"
 }

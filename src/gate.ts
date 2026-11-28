@@ -3,7 +3,8 @@ import { normalizeSettings, type GateSettings } from './settings';
 import { LOG_MESSAGES } from './i18n';
 
 /** 항목 extensions 안의 읽는 이름 (설계서 §3 + identifier 폴백). */
-export const NAMESPACES = ['decision_gate', 'decision_gate_lv'] as const;
+export { NAMESPACES } from './entry';
+import { readMetadata } from './entry';
 
 export interface EntryConfig {
   id: string;
@@ -45,19 +46,13 @@ export interface GateDeps {
   getSettings: () => Promise<unknown> | unknown;
   log?: (msg: string) => void;
   now?: () => number;
+  onScores?: (ctx: GateCtx, scores: Record<string, number | null>, at: number) => void;
 }
 
 export function parseEntryConfig(e: GateEntry): EntryConfig | null {
   if (e.disabled) return null;
-  const ext = e.extensions ?? {};
-  let raw: unknown;
-  for (const ns of NAMESPACES) if (ext[ns] && typeof ext[ns] === 'object') { raw = ext[ns]; break; }
-  if (!raw) return null;
-  const r = raw as Record<string, unknown>;
-  if (r.mode !== 'trigger' && r.mode !== 'require') return null;
-  if (typeof r.statement !== 'string' || !r.statement.trim()) return null;
-  const th = typeof r.threshold === 'number' && Number.isFinite(r.threshold) ? Math.min(1, Math.max(0, r.threshold)) : 0.5;
-  return { id: e.id, name: String(e.comment ?? e.id), mode: r.mode, statement: r.statement.trim(), threshold: th };
+  const config = readMetadata(e.extensions);
+  return config ? { id: e.id, name: String(e.comment ?? e.id), ...config } : null;
 }
 
 export function hashText(s: string): string {
@@ -135,7 +130,7 @@ export function createGate(deps: GateDeps) {
       if (settings.log_decisions) deps.log?.(messages.emptyScene(configs.length));
       return result;
     }
-    const key = cacheKey(ctx.chatId, state, configs, settings);
+    const key = JSON.stringify([ctx.userId ?? '', cacheKey(ctx.chatId, state, configs, settings)]);
     const hit = cache.get(key);
     if (hit) {
       cache.delete(key);
@@ -191,6 +186,7 @@ export function createGate(deps: GateDeps) {
     const elapsed = now() - started;
 
     const { result, scores } = decide(configs, answers, settings.fail_open_require);
+    deps.onScores?.(ctx, scores, now());
     if (settings.log_decisions) {
       const parts = configs.map((c) => `"${c.name}"=${scores[c.id] === null ? 'n/a' : (scores[c.id] as number).toFixed(2)}`);
       deps.log?.(messages.decision(failure, parts.join(' '), elapsed, usageNote));
