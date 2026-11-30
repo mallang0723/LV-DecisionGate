@@ -3,10 +3,10 @@ import { setup } from '../src/frontend';
 import { installTestDOM, TestElement } from './dom';
 import { installTestClock } from './clock';
 import { normalizeSettings } from '../src/settings';
-import { HOST_LANGUAGE_KEY } from '../src/i18n';
+import { HOST_LANGUAGE_KEY, messages } from '../src/i18n';
 
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
-function harness() {
+function harness(saveError?: string) {
   const root = new TestElement('root');
   let activate = () => {}, locale = () => {}, chat = () => {};
   let listener: (data: unknown) => void = () => {};
@@ -28,6 +28,10 @@ function harness() {
     onBackendMessage: (cb: (data: unknown) => void) => { listener = cb; return () => { cleanup.push('backend'); }; },
     sendToBackend: (request: any) => {
       requests.push(request);
+      if (request.action === 'settings.save' && saveError) {
+        queueMicrotask(() => listener({ channel: 'decision-gate', requestId: request.requestId, ok: false, error: saveError }));
+        return;
+      }
       let data: unknown;
       switch (request.action) {
         case 'settings.get': data = saved; break;
@@ -43,6 +47,20 @@ function harness() {
   return { ctx, root, cleanup, requests, activate: () => activate(), locale: () => locale(), switchChat: () => { activeChat = 'next'; chat(); }, get title() { return title; } };
 }
 const buttons = (root: TestElement, text: string) => root.querySelectorAll('button').filter((b) => b.textContent === text);
+
+for (const language of ['en', 'ko'] as const) {
+  test(`settings permission denial displays the administrator notice in ${language}`, async () => {
+    const restore = installTestDOM(); let dispose = () => {};
+    try {
+      localStorage.setItem(HOST_LANGUAGE_KEY, language);
+      const h = harness('settings-admin-only'); dispose = setup(h.ctx as never); await settle();
+      h.root.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true })); await settle();
+      const status = h.root.querySelectorAll('p').find((node) => node.className === 'dg-status');
+      expect(status?.textContent).toBe(messages[language].settingsAdminOnly);
+      expect(buttons(h.root, messages[language].save)).toHaveLength(1);
+    } finally { dispose(); restore(); }
+  });
+}
 
 test('drawer settings round trip, entry editor and current-chat scores work without floating UI', async () => {
   const restore = installTestDOM(); const previous = globalThis.fetch;

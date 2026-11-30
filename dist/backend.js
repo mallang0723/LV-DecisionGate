@@ -290,6 +290,12 @@ class LastScores {
 
 // src/service.ts
 var SETTINGS_PATH = "settings.json";
+
+class SettingsAdminRequiredError extends Error {
+  constructor() {
+    super("settings-admin-only");
+  }
+}
 var id = (v) => {
   if (typeof v !== "string" || !v || v.length > 256)
     throw new Error("invalid-id");
@@ -309,6 +315,21 @@ function summarizeEntry(entry) {
   };
 }
 function createService(host, scores = new LastScores) {
+  async function canSaveSettings(userId) {
+    if (typeof host.users?.getRole !== "function")
+      return false;
+    try {
+      const role = await host.users.getRole();
+      if (["owner", "operator", "admin", "user"].includes(role))
+        return true;
+    } catch {}
+    try {
+      const role = await host.users.getRole(userId);
+      return role === "owner" || role === "operator" || role === "admin";
+    } catch {
+      return false;
+    }
+  }
   async function getSettings() {
     try {
       return normalizeSettings(await host.storage.getJson(SETTINGS_PATH, { fallback: {} }));
@@ -331,6 +352,8 @@ function createService(host, scores = new LastScores) {
         return getSettings();
       case "settings.save":
         return write(async () => {
+          if (!await canSaveSettings(userId))
+            throw new SettingsAdminRequiredError;
           const settings = normalizeSettings(r.settings);
           await host.storage.setJson(SETTINGS_PATH, settings);
           return settings;
@@ -385,13 +408,14 @@ spindle.onFrontendMessage?.((raw, userId, frontendSessionId) => {
   const message = raw;
   if (message.channel !== "decision-gate" || typeof message.requestId !== "string" || message.requestId.length > 128)
     return;
-  const reply = (data, ok) => spindle.sendToFrontend({
+  const reply = (data, ok, error) => spindle.sendToFrontend({
     channel: "decision-gate",
     requestId: message.requestId,
     ok,
-    data
+    data,
+    error
   }, userId, { frontendSessionId });
-  service.handle(raw, userId).then((data) => reply(data, true), () => reply(null, false));
+  service.handle(raw, userId).then((data) => reply(data, true), (error) => reply(null, false, error instanceof SettingsAdminRequiredError ? "settings-admin-only" : undefined));
 });
 var gate = createGate({
   evaluate: (input, options) => spindle.decisions.evaluate(input, options),

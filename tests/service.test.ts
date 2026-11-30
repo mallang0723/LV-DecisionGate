@@ -5,12 +5,20 @@ import { normalizeMetadata, readMetadata, clampThreshold } from '../src/entry';
 import { LastScores } from '../src/scores';
 import { createGate } from '../src/gate';
 
-function fixture() {
+function fixture(scope: 'user' | 'operator' = 'user') {
   let saved: unknown = {};
+  const roles = new Map<string, string>([['alice', 'admin'], ['bob', 'user']]);
+  const roleCalls: Array<string | undefined> = [];
   const calls: unknown[][] = [];
   const entry = { id: 'entry', world_book_id: 'book', comment: 'Entry', key: ['key'], keysecondary: ['secondary'], disabled: true,
     extensions: { other: { keep: true }, decision_gate_lv: { mode: 'require', statement: 'Legacy', threshold: 0.2 } } as Record<string, unknown> };
   const host = {
+    users: { getRole: async (userId?: string) => {
+      roleCalls.push(userId);
+      if (scope === 'user') return 'user';
+      if (!userId) throw new Error('userId is required for operator-scoped extensions');
+      return roles.get(userId);
+    } },
     storage: { getJson: async () => saved, setJson: async (path: string, value: unknown) => { expect(path).toBe('settings.json'); saved = JSON.parse(JSON.stringify(value)); } },
     world_books: {
       list: async (options: unknown) => { calls.push(['books', options]); return { data: [{ id: 'book', name: 'Book' }], total: 1 }; },
@@ -26,8 +34,74 @@ function fixture() {
   };
   const scores = new LastScores();
   const service = createService(host as never, scores);
-  return { host, service, scores, entry, calls };
+  return { host, service, scores, entry, calls, roles, roleCalls };
 }
+test('operator settings reject forged identities and preserve another user’s evaluation', async () => {
+  const f = fixture('operator');
+  const settings = normalizeSettings({ enabled: true, connection_id: 'shared-connection' });
+  await f.service.handle({ action: 'settings.save', settings }, 'alice');
+  for (const change of [{ enabled: false }, { connection_id: 'private-connection' }]) {
+    await expect(f.service.handle({ action: 'settings.save', settings: { ...settings, ...change },
+      userId: 'alice', role: 'owner', install_scope: 'user' }, 'bob')).rejects.toThrow('settings-admin-only');
+    expect(f.roleCalls.at(-1)).toBe('bob');
+    expect(await f.service.getSettings()).toEqual(settings);
+  }
+  const inputs: unknown[] = [];
+  const gate = createGate({ getSettings: f.service.getSettings, evaluate: async (input) => {
+    inputs.push(input); return { answers: { entry: { noul: 0.8 } } };
+  } });
+  await gate.handler({ userId: 'alice', chatId: 'chat',
+    entries: [{ id: 'entry', extensions: { decision_gate: { mode: 'trigger', statement: 'Condition' } } }],
+    messages: [{ id: 'message', role: 'user', content: 'scene' }],
+  });
+  expect(inputs).toHaveLength(1);
+  expect(inputs[0]).toMatchObject({ userId: 'alice', connection_id: 'shared-connection' });
+});
+test('operator settings allow owner/operator/admin and recheck revoked roles', async () => {
+  const f = fixture('operator');
+  for (const role of ['owner', 'operator', 'admin']) {
+    f.roles.set('alice', role);
+    await expect(f.service.handle({ action: 'settings.save', settings: { history_messages: 12 } }, 'alice'))
+      .resolves.toMatchObject({ history_messages: 12 });
+  }
+  for (const role of ['user', 'unknown', '']) {
+    f.roles.set('alice', role);
+    await expect(f.service.handle({ action: 'settings.save', settings: {} }, 'alice')).rejects.toThrow('settings-admin-only');
+    expect((await f.service.getSettings()).history_messages).toBe(12);
+  }
+});
+test('role authorization runs when a queued write starts', async () => {
+  const f = fixture('operator');
+  const save = f.host.storage.setJson;
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  let started!: () => void;
+  const writing = new Promise<void>((resolve) => { started = resolve; });
+  f.host.storage.setJson = async (path, value) => { started(); await hold; await save(path, value); };
+  const first = f.service.handle({ action: 'settings.save', settings: { history_messages: 12 } }, 'alice');
+  await writing;
+  const queued = f.service.handle({ action: 'settings.save', settings: { enabled: false } }, 'alice');
+  f.roles.set('alice', 'user'); release();
+  await first;
+  await expect(queued).rejects.toThrow('settings-admin-only');
+  expect(await f.service.getSettings()).toMatchObject({ enabled: true, history_messages: 12 });
+});
+test('operator settings fail closed for missing, failing, or unknown role lookups', async () => {
+  for (const lookup of [undefined, async () => { throw new Error('private-role-error'); }, async () => undefined]) {
+    const f = fixture('operator');
+    f.host.users.getRole = lookup as never;
+    let writes = 0;
+    f.host.storage.setJson = async () => { writes++; };
+    await expect(f.service.handle({ action: 'settings.save', settings: {} }, 'bob')).rejects.toThrow('settings-admin-only');
+    expect(writes).toBe(0);
+  }
+});
+test('ordinary user installation can save without an administrator role', async () => {
+  const f = fixture('user');
+  await expect(f.service.handle({ action: 'settings.save', settings: { enabled: false } }, 'bob'))
+    .resolves.toMatchObject({ enabled: false });
+  expect(f.roleCalls).toEqual([undefined]);
+});
 test('settings round trip uses identical normalization and separates UI/log languages', async () => {
   const { service } = fixture();
   expect(await service.handle({ action: 'settings.get' }, 'user')).toEqual(DEFAULT_SETTINGS);

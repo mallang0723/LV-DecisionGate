@@ -15,6 +15,7 @@ test('frontend module graph has no secure-context-only UUID calls', () => {
   for (const file of ['frontend', 'bridge', 'connections', 'entry', 'settings', 'i18n', 'language-events']) {
     expect(readFileSync(new URL(`../src/${file}.ts`, import.meta.url), 'utf8')).not.toContain('randomUUID');
   }
+  expect(readFileSync(new URL('../dist/frontend.js', import.meta.url), 'utf8')).not.toContain('randomUUID');
 });
 test('bridge correlates replies, rejects errors, and tears down pending work', async () => {
   let listener: (data: unknown) => void = () => {};

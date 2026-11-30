@@ -7,12 +7,13 @@ export function createBridge(ctx: Pick<SpindleFrontendContext, 'onBackendMessage
   const pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   const off = ctx.onBackendMessage((raw) => {
     if (!raw || typeof raw !== 'object') return;
-    const r = raw as { channel?: string; requestId?: string; ok?: boolean; data?: unknown };
+    const r = raw as { channel?: string; requestId?: string; ok?: boolean; data?: unknown; error?: string };
     if (r.channel !== 'decision-gate' || !r.requestId) return;
     const p = pending.get(r.requestId);
     if (!p) return;
     clearTimeout(p.timer); pending.delete(r.requestId);
-    if (r.ok) p.resolve(r.data); else p.reject(new Error('request-failed'));
+    if (r.ok) p.resolve(r.data);
+    else p.reject(new Error(r.error === 'settings-admin-only' ? r.error : 'request-failed'));
   });
   return {
     request<T>(action: string, data: Record<string, unknown> = {}): Promise<T> {

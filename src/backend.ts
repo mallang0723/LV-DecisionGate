@@ -3,7 +3,7 @@ declare const spindle: import('lumiverse-spindle-types').SpindleAPI;
 
 import { createGate, type EvaluateFn, type GateCtx } from './gate';
 import { LOG_MESSAGES } from './i18n';
-import { createService } from './service';
+import { createService, SettingsAdminRequiredError } from './service';
 import { LastScores } from './scores';
 
 const scores = new LastScores();
@@ -14,10 +14,11 @@ spindle.onFrontendMessage?.((raw, userId, frontendSessionId) => {
   if (!raw || typeof raw !== 'object') return;
   const message = raw as { channel?: string; requestId?: string };
   if (message.channel !== 'decision-gate' || typeof message.requestId !== 'string' || message.requestId.length > 128) return;
-  const reply = (data: unknown, ok: boolean) => spindle.sendToFrontend({
-    channel: 'decision-gate', requestId: message.requestId, ok, data,
+  const reply = (data: unknown, ok: boolean, error?: string) => spindle.sendToFrontend({
+    channel: 'decision-gate', requestId: message.requestId, ok, data, error,
   }, userId, { frontendSessionId });
-  void service.handle(raw, userId).then((data) => reply(data, true), () => reply(null, false));
+  void service.handle(raw, userId).then((data) => reply(data, true), (error) =>
+    reply(null, false, error instanceof SettingsAdminRequiredError ? 'settings-admin-only' : undefined));
 });
 
 const gate = createGate({

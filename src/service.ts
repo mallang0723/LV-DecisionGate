@@ -4,7 +4,10 @@ import { LastScores } from './scores';
 import type { SpindleAPI } from 'lumiverse-spindle-types';
 
 export const SETTINGS_PATH = 'settings.json';
-type Host = Pick<SpindleAPI, 'storage' | 'world_books'>;
+type Host = Pick<SpindleAPI, 'storage' | 'world_books' | 'users'>;
+export class SettingsAdminRequiredError extends Error {
+  constructor() { super('settings-admin-only'); }
+}
 type EntryHost = Host['world_books']['entries'] & {
   setExtension?: (id: string, namespace: string, value: EntryMetadata | null, userId?: string) => Promise<unknown>;
 };
@@ -22,6 +25,19 @@ export function summarizeEntry(entry: { id: string; comment?: string; key?: stri
   };
 }
 export function createService(host: Host, scores = new LastScores()) {
+  async function canSaveSettings(userId: string): Promise<boolean> {
+    if (typeof host.users?.getRole !== 'function') return false;
+    try {
+      // Only user installs resolve an omitted userId to the installation owner.
+      // Operator installs require an explicit authenticated sender instead.
+      const role: string = await host.users.getRole();
+      if (['owner', 'operator', 'admin', 'user'].includes(role)) return true;
+    } catch { /* No implicit user context: check the sender below. */ }
+    try {
+      const role: string = await host.users.getRole(userId);
+      return role === 'owner' || role === 'operator' || role === 'admin';
+    } catch { return false; }
+  }
   async function getSettings() {
     try { return normalizeSettings(await host.storage.getJson<unknown>(SETTINGS_PATH, { fallback: {} })); }
     catch { return normalizeSettings({}); }
@@ -39,6 +55,8 @@ export function createService(host: Host, scores = new LastScores()) {
     switch (r.action) {
       case 'settings.get': return getSettings();
       case 'settings.save': return write(async () => {
+        // Recheck inside the write queue; never trust identity or role in the payload.
+        if (!await canSaveSettings(userId)) throw new SettingsAdminRequiredError();
         const settings = normalizeSettings(r.settings);
         await host.storage.setJson(SETTINGS_PATH, settings);
         return settings;

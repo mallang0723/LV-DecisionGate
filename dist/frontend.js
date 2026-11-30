@@ -18,7 +18,7 @@ function createBridge(ctx) {
     if (r.ok)
       p.resolve(r.data);
     else
-      p.reject(new Error("request-failed"));
+      p.reject(new Error(r.error === "settings-admin-only" ? r.error : "request-failed"));
   });
   return {
     request(action, data = {}) {
@@ -123,6 +123,7 @@ var messages = {
     saved: "Saved",
     loading: "Loading…",
     error: "Could not complete the request. Check permissions and retry.",
+    settingsAdminOnly: "Only administrators can change shared settings.",
     books: "World books",
     chooseBook: "Choose a world book",
     entries: "Entries",
@@ -171,6 +172,7 @@ var messages = {
     saved: "저장됨",
     loading: "불러오는 중…",
     error: "요청을 완료하지 못했습니다. 권한을 확인하고 다시 시도하세요.",
+    settingsAdminOnly: "공유 설정은 관리자만 바꿀 수 있어요.",
     books: "월드북",
     chooseBook: "월드북 선택",
     entries: "항목",
@@ -500,9 +502,9 @@ function setup(ctx) {
         status = "saved";
         updateLanguage();
       }
-    } catch {
+    } catch (error) {
       if (!disposed)
-        status = "error";
+        status = error instanceof Error && error.message === "settings-admin-only" ? "settingsAdminOnly" : "error";
     } finally {
       settingsSaving = false;
       render();

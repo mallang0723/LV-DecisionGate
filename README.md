@@ -2,7 +2,7 @@
 
 **Requires a Lumiverse build that includes the Decision API (`decisions-v1`): any build from 2026-10-11 or later — e.g. the current ghcr.io `latest` Docker image or staging/1.3.0. The tagged v1.2.5 release from 2026-10-09 does not include it; later builds may still show 1.2.5 as the version.**
 
-Decision Gate reproduces Marinara's lorebook “decision activation”: a Decision model checks entry conditions against the recent scene during prompt assembly, enabling situational lore beyond keywords. Extension **0.3.0-v1** · `decision_gate_lv`.
+Decision Gate reproduces Marinara's lorebook “decision activation”: a Decision model checks entry conditions against the recent scene during prompt assembly, enabling situational lore beyond keywords. Extension **0.3.0-v2** · `decision_gate_lv`.
 
 ## Features
 
@@ -64,7 +64,7 @@ Open the drawer → **Decision Gate → Settings**, edit the fields, and click *
 
 **Interface language** (`ui_language`) is independent of **Log language** (`language`). Auto reads Lumiverse’s interface preference (`lumiverse-ui-language`): `ko` means Korean, all other/missing values mean English. Host locale events trigger 0/150/500ms retries because the preference may be saved after the event. Manual English/Korean overrides are saved with the settings.
 
-The frontend sends settings to the backend, which normalizes and saves `settings.json` via `spindle.storage`. Changes apply to the next evaluation. Existing storage scope is preserved: user installations are per-user; operator installations share settings. Advanced users can still edit that storage file; missing/unreadable settings use defaults. Log language defaults to English.
+The frontend sends settings to the backend, which normalizes and saves `settings.json` via `spindle.storage`. Changes apply to the next evaluation. User installations are per-user and remain editable by ordinary users. Operator installations share settings; only owner/operator/admin users can save them, verified at write time through the permission-free `spindle.users.getRole` API. Other users see an administrator-only notice in their interface language. Missing/unreadable settings use defaults. Log language defaults to English.
 
 | Setting | Default | Effect |
 |---|---|---|
@@ -103,6 +103,8 @@ Only prompt-local activation changes. Saved lore, keywords, enabled flags, chats
 
 ## Changelog and credits
 
+**0.3.0-v2:** restrict shared settings saves to administrators in operator installations, with English/Korean denial notices. User installations remain editable. See [CHANGELOG](CHANGELOG.md).
+
 **0.3.0-v1:** drawer settings and entry editor, separate Auto/English/Korean interface language, bounded last scores per chat/entry, and `world_books` permission.
 
 **0.2.0:** one build with English/Korean logs selected by `language` (default `"en"`), bilingual extension metadata, and unchanged numeric log formatting.
@@ -115,7 +117,7 @@ Only prompt-local activation changes. Saved lore, keywords, enabled flags, chats
 
 **Decision API(`decisions-v1`)가 포함된 Lumiverse 빌드가 필요합니다. 2026-10-11 이후 빌드(당일 포함)를 사용하세요. 예: 현재 ghcr.io `latest` Docker 이미지 또는 staging/1.3.0. 2026-10-09의 v1.2.5 태그 릴리스에는 이 API가 없으며, 이후 빌드도 버전이 1.2.5로 표시될 수 있습니다.**
 
-판단 게이트는 Marinara의 로어북 “판단 활성화”를 재현합니다. 프롬프트 조립 중 Decision 모델이 항목 조건을 최근 장면과 비교해, 키워드만으로 표현하기 어려운 상황의 로어를 활성화합니다. 확장 **0.3.0-v1** · `decision_gate_lv`.
+판단 게이트는 Marinara의 로어북 “판단 활성화”를 재현합니다. 프롬프트 조립 중 Decision 모델이 항목 조건을 최근 장면과 비교해, 키워드만으로 표현하기 어려운 상황의 로어를 활성화합니다. 확장 **0.3.0-v2** · `decision_gate_lv`.
 
 ## 기능
 
@@ -177,7 +179,7 @@ Content-Type: application/json
 
 **화면 언어**(`ui_language`)와 **로그 언어**(`language`)는 별개입니다. 자동은 Lumiverse의 `lumiverse-ui-language` 값이 `ko`이면 한국어, 나머지 또는 누락이면 영어를 사용합니다. 호스트 언어 알림 이후 저장 지연을 고려해 0/150/500ms에 다시 확인합니다. 영어/한국어 수동 선택도 설정에 저장됩니다.
 
-프런트엔드 메시지를 받은 백엔드가 정규화 후 `spindle.storage`의 `settings.json`에 저장하며 다음 판단부터 반영합니다. 기존 저장 범위를 유지하여 사용자 설치는 사용자별, 운영자 설치는 공유 설정입니다. 고급 사용자는 이 저장 파일을 직접 편집할 수도 있습니다. 파일이 없거나 읽을 수 없으면 기본값을 사용하며 로그 기본 언어는 영어입니다.
+프런트엔드 메시지를 받은 백엔드가 정규화 후 `spindle.storage`의 `settings.json`에 저장하며 다음 판단부터 반영합니다. 사용자 설치는 사용자별 설정이며 일반 사용자도 저장할 수 있습니다. 운영자 설치는 공유 설정이므로 owner/operator/admin만 저장할 수 있으며, 별도 권한이 필요 없는 `spindle.users.getRole`로 저장 시점에 확인합니다. 비관리자에게는 화면 언어에 맞춰 관리자만 변경할 수 있다는 안내를 표시합니다. 파일이 없거나 읽을 수 없으면 기본값을 사용하며 로그 기본 언어는 영어입니다.
 
 | 설정 | 기본값 | 효과 |
 |---|---|---|
@@ -215,6 +217,8 @@ Content-Type: application/json
 - 드로어 UI만 사용하며 채팅 위에 떠 있는 버튼은 없습니다. 연결·월드북·항목은 50개씩 불러오고 채팅 목록 조회나 전체 채팅 스캔은 하지 않습니다. 자동 Marinara 가져오기는 없습니다. 실패한 호출은 이후 프롬프트 조립에서 재시도될 수 있으며, 반환된 답변 맵에 개별 답변이 빠진 경우 실패 정책을 적용한 결과가 캐시될 수도 있습니다.
 
 ## 변경 기록과 크레딧
+
+**0.3.0-v2:** 운영자 설치의 공유 설정 저장을 관리자로 제한하고 영·한 거부 안내를 추가했습니다. 사용자 설치는 일반 사용자도 계속 저장할 수 있습니다. [CHANGELOG](CHANGELOG.md)를 참고하세요.
 
 **0.3.0-v1:** 드로어 설정·항목 편집, 별도 자동/영어/한국어 화면 언어, 채팅·항목별 최근 점수 상한, `world_books` 권한을 추가했습니다.
 

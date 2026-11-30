@@ -156,7 +156,9 @@ export function setup(ctx: SpindleFrontendContext): () => void {
     try {
       settings = normalizeSettings(await bridge.request('settings.save', { settings }));
       if (!disposed) { status = 'saved'; updateLanguage(); }
-    } catch { if (!disposed) status = 'error'; }
+    } catch (error) {
+      if (!disposed) status = error instanceof Error && error.message === 'settings-admin-only' ? 'settingsAdminOnly' : 'error';
+    }
     finally { settingsSaving = false; render(); }
   }
   async function saveEntry(entry: EntrySummary, remove: boolean) {
