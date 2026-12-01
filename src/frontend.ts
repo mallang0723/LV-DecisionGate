@@ -18,6 +18,9 @@ const CSS = `
 .dg-panel button { font:inherit; color:inherit; background:var(--lumiverse-fill-subtle,#8882); border:1px solid var(--lumiverse-border,#7776); border-radius:5px; min-height:36px; padding:6px 10px; cursor:pointer; }
 .dg-panel button:disabled { opacity:.5; cursor:default; }
 .dg-row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.dg-check { display:flex; gap:8px; align-items:flex-start; flex-wrap:nowrap; min-width:0; }
+.dg-check input[type=checkbox] { flex:0 0 auto; margin:3px 0 0; }
+.dg-check span { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
 .dg-muted { opacity:.8; font-size:.85em; overflow-wrap:anywhere; }
 .dg-status { white-space:pre-wrap; overflow-wrap:anywhere; }
 `;
@@ -57,7 +60,6 @@ export function setup(ctx: SpindleFrontendContext): () => void {
   const saving = new Set<string>();
   let scores = new Map<string, Score>();
   const scoreLabels = new Map<string, HTMLElement>();
-  let started = false;
   const tab = ctx.ui.registerDrawerTab({
     id: 'decision-gate', title: t('title'), shortName: t('title'),
     description: `${messages.en.title} / ${messages.ko.title}`,
@@ -185,7 +187,7 @@ export function setup(ctx: SpindleFrontendContext): () => void {
     card.append(field('uiLanguage', select(settings.ui_language, [['auto', t('auto')], ...languageOptions], (v) => { settings.ui_language = v as GateSettings['ui_language']; updateLanguage(); })));
     for (const [key, label] of [['enabled', 'enabled'], ['fail_open_require', 'failOpen'], ['log_decisions', 'logging']] as const) {
       const input = el('input', { type: 'checkbox', checked: settings[key], onChange: () => { settings[key] = input.checked; } });
-      card.append(el('label', { class: 'dg-row' }, [input, t(label)]));
+      card.append(el('label', { class: 'dg-check' }, [input, el('span', {}, [t(label)])]));
     }
     const choices: Array<[string, string]> = [['', t('defaultConnection')], ...connections.data.map((c): [string, string] => [c.id, c.model ? `${c.name} (${c.model})` : c.name])];
     if (settings.connection_id && !connections.data.some((c) => c.id === settings.connection_id)) choices.push([settings.connection_id, t('unavailable')]);
@@ -247,12 +249,12 @@ export function setup(ctx: SpindleFrontendContext): () => void {
   }
   const offLanguage = watchHostLanguage(ctx.locale, updateLanguage);
   const offActivate = tab.onActivate?.(() => {
-    if (!started) { started = true; void loadConnections(); void loadBooks(); }
     scores.clear(); render(); void loadScores();
   });
   let offChat: (() => void) | undefined;
-  try { offChat = ctx.state?.subscribe('chat.active', () => { ++scoreEpoch; scores.clear(); render(); if (started) void loadScores(); }); } catch { /* Older hosts: refresh/activation still resolves the active chat. */ }
-  render(); void loadSettings();
+  try { offChat = ctx.state?.subscribe('chat.active', () => { ++scoreEpoch; scores.clear(); render(); void loadScores(); }); } catch { /* Older hosts: refresh/activation still resolves the active chat. */ }
+  // Activation reports tab switches; an already-active drawer may never emit it.
+  render(); void loadSettings(); void loadConnections(0); void loadBooks(0);
   return () => {
     disposed = true; connectionAbort?.abort(); offActivate?.(); offChat?.(); offLanguage(); bridge.dispose();
     tab.destroy(); style.remove(); panel.remove();

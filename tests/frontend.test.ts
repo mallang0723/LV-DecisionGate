@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { setup } from '../src/frontend';
 import { installTestDOM, TestElement } from './dom';
 import { installTestClock } from './clock';
@@ -6,7 +6,12 @@ import { normalizeSettings } from '../src/settings';
 import { HOST_LANGUAGE_KEY, messages } from '../src/i18n';
 
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
-function harness(saveError?: string) {
+const originalFetch = globalThis.fetch;
+beforeEach(() => {
+  globalThis.fetch = (async () => Response.json({ data: [{ id: 'connection', name: 'Decision', model: 'model' }], total: 1 })) as unknown as typeof fetch;
+});
+afterEach(() => { globalThis.fetch = originalFetch; });
+function harness(saveError?: string, hasActivationHook = true) {
   const root = new TestElement('root');
   let activate = () => {}, locale = () => {}, chat = () => {};
   let listener: (data: unknown) => void = () => {};
@@ -20,7 +25,7 @@ function harness(saveError?: string) {
     ui: { registerDrawerTab: (options: any) => {
       title = options.title;
       return { root, setTitle: (s: string) => { title = s; }, setShortName: () => {}, destroy: () => { cleanup.push('tab'); },
-        onActivate: (cb: () => void) => { activate = cb; return () => { cleanup.push('activate'); }; } };
+        onActivate: hasActivationHook ? (cb: () => void) => { activate = cb; return () => { cleanup.push('activate'); }; } : undefined };
     } },
     locale: { subscribe: (cb: () => void) => { locale = cb; return () => { cleanup.push('locale'); }; } },
     state: { subscribe: (selector: string, cb: () => void) => { expect(selector).toBe('chat.active'); chat = cb; return () => { cleanup.push('chat'); }; } },
@@ -48,6 +53,67 @@ function harness(saveError?: string) {
 }
 const buttons = (root: TestElement, text: string) => root.querySelectorAll('button').filter((b) => b.textContent === text);
 
+for (const [width, height] of [[390, 844], [1440, 900]]) {
+  for (const hasActivationHook of [true, false]) {
+    test(`drawer loads first pages without an activation event at ${width}x${height}, hook=${hasActivationHook}`, async () => {
+      const restore = installTestDOM(); let dispose = () => {};
+      const calls: string[] = [];
+      try {
+        Object.assign(window, { innerWidth: width, innerHeight: height });
+        globalThis.fetch = (async (url: string, init: RequestInit) => {
+          calls.push(url);
+          expect(init.credentials).toBe('include');
+          return Response.json({ data: [{ id: 'connection', name: 'Decision', model: 'model' }], total: 1 });
+        }) as typeof fetch;
+        const h = harness(undefined, hasActivationHook);
+        dispose = setup(h.ctx as never); await settle();
+        expect(calls).toEqual(['/api/v1/decision-connections?limit=50&offset=0']);
+        const settings = h.root.querySelector('form')!;
+        expect(settings.textContent).toContain('Decision (model)');
+        expect(settings.textContent).toContain('Page 1 · Total 1');
+        expect(h.requests.filter((r) => r.action === 'books')).toHaveLength(1);
+        expect(h.root.textContent).toContain('Book');
+        h.activate(); h.activate(); await settle();
+        expect(calls).toHaveLength(1);
+        expect(h.requests.filter((r) => r.action === 'books')).toHaveLength(1);
+      } finally { dispose(); restore(); }
+    });
+  }
+}
+
+test('activation during the initial connection request neither aborts nor duplicates it, and pagination still works', async () => {
+  const restore = installTestDOM(); let dispose = () => {};
+  const calls: Array<{ url: string; signal: AbortSignal; resolve: (response: Response) => void }> = [];
+  try {
+    globalThis.fetch = ((url: string, init: RequestInit) => new Promise<Response>((resolve) => {
+      calls.push({ url, signal: init.signal!, resolve });
+    })) as typeof fetch;
+    const h = harness(); dispose = setup(h.ctx as never); await settle();
+    expect(calls).toHaveLength(1);
+    h.activate(); h.activate(); await settle();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.signal.aborted).toBe(false);
+    expect(buttons(h.root.querySelector('form')!, 'Next')[0]!.disabled).toBe(true);
+    calls[0]!.resolve(Response.json({ data: [{ id: 'first', name: 'First connection', model: '' }], total: 51 }));
+    await settle();
+    expect(h.root.querySelector('form')!.textContent).toContain('Page 1 · Total 51');
+    buttons(h.root.querySelector('form')!, 'Next')[0]!.click();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.url).toBe('/api/v1/decision-connections?limit=50&offset=50');
+    calls[1]!.resolve(Response.json({ data: [{ id: 'last', name: 'Last connection', model: '' }], total: 51 }));
+    await settle();
+    expect(h.root.querySelector('form')!.textContent).toContain('Page 2 · Total 51');
+    expect(h.root.querySelector('form')!.textContent).toContain('Last connection');
+    expect(buttons(h.root.querySelector('form')!, 'Next')[0]!.disabled).toBe(true);
+    buttons(h.root.querySelector('form')!, 'Previous')[0]!.click();
+    expect(calls[2]!.url).toBe('/api/v1/decision-connections?limit=50&offset=0');
+    dispose();
+    expect(calls[2]!.signal.aborted).toBe(true);
+    calls[2]!.resolve(Response.json({ data: [], total: 0 })); await settle();
+    expect(h.root.textContent).toBe('');
+  } finally { dispose(); restore(); }
+});
+
 for (const language of ['en', 'ko'] as const) {
   test(`settings permission denial displays the administrator notice in ${language}`, async () => {
     const restore = installTestDOM(); let dispose = () => {};
@@ -69,7 +135,7 @@ test('drawer settings round trip, entry editor and current-chat scores work with
     globalThis.fetch = (async () => Response.json({ data: [{ id: 'connection', name: 'Decision', model: 'model' }], total: 1 })) as unknown as typeof fetch;
     const h = harness(); dispose = setup(h.ctx as never); await settle();
     expect(h.title).toBe('Decision Gate');
-    expect(h.requests.map((r) => r.action)).toEqual(['settings.get']);
+    expect(h.requests.map((r) => r.action)).toEqual(['settings.get', 'books']);
     expect(document.body.textContent).toBe('');
     h.activate(); await settle();
     const connection = h.root.querySelectorAll('select').find((s) => s.textContent.includes('Default Decision connection'))!;

@@ -301,6 +301,9 @@ var CSS = `
 .dg-panel button { font:inherit; color:inherit; background:var(--lumiverse-fill-subtle,#8882); border:1px solid var(--lumiverse-border,#7776); border-radius:5px; min-height:36px; padding:6px 10px; cursor:pointer; }
 .dg-panel button:disabled { opacity:.5; cursor:default; }
 .dg-row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.dg-check { display:flex; gap:8px; align-items:flex-start; flex-wrap:nowrap; min-width:0; }
+.dg-check input[type=checkbox] { flex:0 0 auto; margin:3px 0 0; }
+.dg-check span { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
 .dg-muted { opacity:.8; font-size:.85em; overflow-wrap:anywhere; }
 .dg-status { white-space:pre-wrap; overflow-wrap:anywhere; }
 `;
@@ -345,7 +348,6 @@ function setup(ctx) {
   const saving = new Set;
   let scores = new Map;
   const scoreLabels = new Map;
-  let started = false;
   const tab = ctx.ui.registerDrawerTab({
     id: "decision-gate",
     title: t("title"),
@@ -553,7 +555,7 @@ function setup(ctx) {
       const input = el("input", { type: "checkbox", checked: settings[key], onChange: () => {
         settings[key] = input.checked;
       } });
-      card.append(el("label", { class: "dg-row" }, [input, t(label)]));
+      card.append(el("label", { class: "dg-check" }, [input, el("span", {}, [t(label)])]));
     }
     const choices = [["", t("defaultConnection")], ...connections.data.map((c) => [c.id, c.model ? `${c.name} (${c.model})` : c.name])];
     if (settings.connection_id && !connections.data.some((c) => c.id === settings.connection_id))
@@ -676,11 +678,6 @@ function setup(ctx) {
   }
   const offLanguage = watchHostLanguage(ctx.locale, updateLanguage);
   const offActivate = tab.onActivate?.(() => {
-    if (!started) {
-      started = true;
-      loadConnections();
-      loadBooks();
-    }
     scores.clear();
     render();
     loadScores();
@@ -691,12 +688,13 @@ function setup(ctx) {
       ++scoreEpoch;
       scores.clear();
       render();
-      if (started)
-        loadScores();
+      loadScores();
     });
   } catch {}
   render();
   loadSettings();
+  loadConnections(0);
+  loadBooks(0);
   return () => {
     disposed = true;
     connectionAbort?.abort();
